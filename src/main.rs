@@ -24,8 +24,10 @@ use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-/// TXT flags sharingd accepts for a non-Apple receiver (OpenDrop's default).
-const AIRDROP_FLAGS: u32 = 0x88;
+/// TXT flags sharingd accepts for a non-Apple receiver: OpenDrop's default (0x88) plus
+/// SUPPORTS_URL (0x01). Without it, iOS/macOS 26 announce a link as a `.webloc` in `Files`
+/// and never upload it, while the sender shows "Sent".
+const AIRDROP_FLAGS: u32 = 0x89;
 /// How long Finder may wait for the phone's owner to accept.
 const SEND_TIMEOUT: Duration = Duration::from_secs(600);
 

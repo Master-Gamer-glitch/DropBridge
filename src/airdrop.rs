@@ -156,7 +156,13 @@ async fn handle<S: AsyncRead + tokio::io::AsyncWrite + Unpin>(stream: S, rx: &Re
                 (200, discover_reply(rx)?)
             }
             "/Ask" => {
-                let ask = parse_ask(&body.read_all(&mut conn).await?).unwrap_or_default();
+                let raw = body.read_all(&mut conn).await?;
+                if log::log_enabled!(log::Level::Debug) {
+                    if let Ok(v) = plist::from_bytes::<plist::Value>(&raw) {
+                        log::debug!("{} ask: {}", rx.name, outline(&v, 0));
+                    }
+                }
+                let ask = parse_ask(&raw).unwrap_or_default();
                 log_ask(&ask, &rx.name, remote);
                 let from = remote.map(|_| sender_name(&ask.from));
                 if let (Some(ip), Some(n), Some(from)) = (remote, &rx.nearby, &from) {
@@ -483,6 +489,28 @@ struct Ask {
     links: Vec<String>,
     /// Top-level keys, logged when the Ask holds nothing we understand.
     keys: Vec<String>,
+}
+
+/// A plist's shape for the debug log: data is shown by size, long strings are cut.
+fn outline(v: &plist::Value, depth: usize) -> String {
+    use plist::Value as V;
+    if depth > 6 {
+        return "…".into();
+    }
+    match v {
+        V::Dictionary(d) => {
+            let items: Vec<String> = d.iter().take(40).map(|(k, v)| format!("{k}: {}", outline(v, depth + 1))).collect();
+            format!("{{{}}}", items.join(", "))
+        }
+        V::Array(a) => {
+            let items: Vec<String> = a.iter().take(10).map(|v| outline(v, depth + 1)).collect();
+            let more = if a.len() > 10 { format!(", … {} more", a.len() - 10) } else { String::new() };
+            format!("[{}{more}]", items.join(", "))
+        }
+        V::Data(d) => format!("<{} bytes>", d.len()),
+        V::String(s) => format!("{:?}", s.chars().take(200).collect::<String>()),
+        other => format!("{other:?}"),
+    }
 }
 
 fn parse_ask(body: &[u8]) -> Option<Ask> {
