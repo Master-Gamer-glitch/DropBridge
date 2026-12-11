@@ -1346,7 +1346,7 @@ dependencies = [
 [[package]]
 name = "rqs_lib"
 version = "0.11.5"
-source = "git+https://github.com/Martichou/rquickshare?rev=378d8ae969941bee4bf60ad34ac9cf8bb7005eb7#378d8ae969941bee4bf60ad34ac9cf8bb7005eb7"
+source = "git+https://github.com/Master-Gamer-glitch/rquickshare?rev=650faedf6c8a6984bd636ed9ae409007cb958802#650faedf6c8a6984bd636ed9ae409007cb958802"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

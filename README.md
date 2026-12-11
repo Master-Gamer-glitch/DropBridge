@@ -128,7 +128,7 @@ To use an option, run `brew services stop dropbridge` and start `dropbridge` wit
 <details>
 <summary><b>🔧 How it works</b></summary>
 
-For each Quick Share device on your network, DropBridge advertises a matching AirDrop receiver on the Mac's AWDL interface. macOS lists it in Finder like any nearby device. When you drop a file, Finder uploads it to DropBridge over HTTPS. DropBridge unpacks the upload and sends it to the phone over Quick Share. It answers Finder only after the phone has accepted or declined. iPhones and Macs near this Mac see the same AirDrop receivers; what they send goes to the phone the same way, and the phone's Quick Share prompt accepts or declines it. It names this Mac as the sender, because rqs_lib always sends under this Mac's name. One nearby transfer runs per phone at a time. The Quick Share side uses [rqs_lib](https://github.com/Martichou/rquickshare).
+For each Quick Share device on your network, DropBridge advertises a matching AirDrop receiver on the Mac's AWDL interface. macOS lists it in Finder like any nearby device. When you drop a file, Finder uploads it to DropBridge over HTTPS. DropBridge unpacks the upload and sends it to the phone over Quick Share. It answers Finder only after the phone has accepted or declined. iPhones and Macs near this Mac see the same AirDrop receivers; what they send goes to the phone the same way, and the phone's Quick Share prompt accepts or declines it. The prompt names the real sender, for example "Sam's iPhone wants to share". One nearby transfer runs per phone at a time. The Quick Share side uses [rqs_lib](https://github.com/Martichou/rquickshare).
 
 </details>
 
@@ -159,7 +159,8 @@ RUST_LOG=dropbridge=debug cargo run --release
 - Feature: The Quick Share dialog has an "Accept & Show" button that shows the received file in Finder when it arrives.
 - Enhancement: The "received" notification names the file, for example "photo.jpg and 2 more from Pixel 8".
 - Enhancement: The Quick Share dialog says whether the phone is sending files, a link or text, and keeps long text and file lists short.
-- Feature: iPhones, iPads and other Macs near this Mac can AirDrop to your Android phones through it. The phone's Quick Share prompt accepts or declines, as for any share; `--no-nearby` turns this off.
+- Feature: iPhones, iPads and other Macs near this Mac can AirDrop to your Android phones through it. The phone's Quick Share prompt shows who is really sending ("Sam's iPhone wants to share") and accepts or declines, as for any share; `--no-nearby` turns this off.
+- Fix: When the phone can't be reached, the Mac shows the transfer failed at once, instead of waiting up to 10 minutes.
 - Security: Incoming files whose names could leave the download folder (such as "../file") are declined, also with `--auto-accept`.
 
 </details>

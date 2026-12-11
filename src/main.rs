@@ -227,9 +227,10 @@ fn add_peer(
     let addr = Arc::new(Mutex::new(addr.to_string()));
     let forward: airdrop::Forward = {
         let (addr, name, send_tx, msgs) = (addr.clone(), name.to_string(), send_tx.clone(), rqs.message_sender.clone());
-        Arc::new(move |files| {
+        Arc::new(move |files, from: Option<String>| {
             let target = addr.lock().unwrap().clone();
-            Box::pin(send_files(send_tx.clone(), msgs.clone(), name.clone(), target, files))
+            // A nearby device's files would otherwise look like this Mac's on the phone.
+            Box::pin(send_files(send_tx.clone(), msgs.clone(), name.clone(), target, files, from))
         })
     };
     let (ad, server) = advertise_peer(&ip.to_string(), name, forward, setup)?;
@@ -268,7 +269,7 @@ fn advertise_peer(
 
 /// `--test-peer`: an AirDrop device that just copies received files (and link .txt files) into `dir`.
 fn test_peer(dir: PathBuf, setup: &AirDrop) -> Result<(bonjour::Advertisement, JoinHandle<()>)> {
-    let forward: airdrop::Forward = Arc::new(move |files| {
+    let forward: airdrop::Forward = Arc::new(move |files, _from| {
         let dir = dir.clone();
         Box::pin(async move {
             for f in files {
@@ -289,11 +290,13 @@ async fn send_files(
     name: String,
     addr: String,
     files: Vec<PathBuf>,
+    // Shown on the phone as the sender; None: this Mac's name.
+    sender_name: Option<String>,
 ) -> Result<()> {
     let mut rx = msgs.subscribe();
     let files = files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     send_tx
-        .send(SendInfo { id: addr.clone(), name: name.clone(), addr: addr.clone(), ob: OutboundPayload::Files(files) })
+        .send(SendInfo { id: addr.clone(), name: name.clone(), addr: addr.clone(), ob: OutboundPayload::Files(files), sender_name })
         .await?;
     let wait = async {
         loop {
@@ -355,7 +358,7 @@ async fn show_qr(qr: qr::Key, files: Vec<PathBuf>) -> Result<()> {
     .await
     .context("no phone scanned the code within 5 minutes")??;
     println!("Sending {} file(s) to {name}; accept on the phone...", files.len());
-    let sent = send_files(send_tx, rqs.message_sender.clone(), name.clone(), addr, files).await;
+    let sent = send_files(send_tx, rqs.message_sender.clone(), name.clone(), addr, files, None).await;
     rqs.stop().await;
     sent?;
     println!("Sent to {name}.");
