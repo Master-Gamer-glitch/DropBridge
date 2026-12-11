@@ -49,6 +49,7 @@ If macOS asks about **local network** access, click **Allow**.
 | --- | --- |
 | **Mac → Android** | Finder → **AirDrop** → drop files on the phone → accept on the phone |
 | **Android → Mac** | Share → **Quick Share** → pick the Mac → **Accept** on the Mac (files go to `~/Downloads`) |
+| **iPhone or another Mac → Android** | Near the Mac: **AirDrop** → pick "🌉 <phone name>" → accept on the phone |
 
 Keep the phone **unlocked**: Android hides Quick Share while the screen is off.
 
@@ -97,7 +98,7 @@ It checks Wi-Fi, AirDrop and the background service, and lists the phones it can
 <summary><b>⚙️ Options</b></summary>
 
 ```
-dropbridge [--auto-accept] [--download-dir <path>] [--test-peer]
+dropbridge [--auto-accept] [--download-dir <path>] [--no-nearby] [--test-peer]
 dropbridge doctor
 dropbridge qr [<file>...]
 ```
@@ -106,6 +107,7 @@ dropbridge qr [<file>...]
 | --- | --- |
 | `--auto-accept` | Accept incoming files without asking. Anyone on your Wi-Fi could then send you files. |
 | `--download-dir <path>` | Where incoming files go (default `~/Downloads`). |
+| `--no-nearby` | Only this Mac can send to the phones. iPhones and other Macs near it no longer see them in AirDrop. |
 | `--test-peer` | Adds a "dropbridge test" device to AirDrop. It checks the Mac side without a phone. |
 | `qr [<file>...]` | Prints a QR code. The files go to the phone that scans it. Without files, the phone shows up in AirDrop. |
 
@@ -117,7 +119,7 @@ To use an option, run `brew services stop dropbridge` and start `dropbridge` wit
 <summary><b>⚠️ Limits</b></summary>
 
 - **Same Wi-Fi only.** macOS doesn't let apps use Quick Share's Bluetooth or Wi-Fi Direct modes.
-- **Mac ↔ Android only.** iOS doesn't let apps add devices to an iPhone's AirDrop list.
+- **iPhones send through the Mac.** iOS doesn't let apps add devices to an iPhone's AirDrop list, so an iPhone sees the phone only when it is near a Mac running DropBridge, and Android can't send to an iPhone.
 - **Folders arrive as separate files.** Quick Share has no folders.
 - **Unofficial.** Neither Apple nor Google supports it, so an OS update can break it.
 
@@ -126,7 +128,7 @@ To use an option, run `brew services stop dropbridge` and start `dropbridge` wit
 <details>
 <summary><b>🔧 How it works</b></summary>
 
-For each Quick Share device on your network, DropBridge advertises a matching AirDrop receiver on the Mac's AWDL interface. macOS lists it in Finder like any nearby device. When you drop a file, Finder uploads it to DropBridge over HTTPS. DropBridge unpacks the upload and sends it to the phone over Quick Share. It answers Finder only after the phone has accepted or declined. The Quick Share side uses [rqs_lib](https://github.com/Martichou/rquickshare).
+For each Quick Share device on your network, DropBridge advertises a matching AirDrop receiver on the Mac's AWDL interface. macOS lists it in Finder like any nearby device. When you drop a file, Finder uploads it to DropBridge over HTTPS. DropBridge unpacks the upload and sends it to the phone over Quick Share. It answers Finder only after the phone has accepted or declined. iPhones and Macs near this Mac see the same AirDrop receivers; what they send goes to the phone the same way, and the phone's Quick Share prompt accepts or declines it. It names this Mac as the sender, because rqs_lib always sends under this Mac's name. One nearby transfer runs per phone at a time. The Quick Share side uses [rqs_lib](https://github.com/Martichou/rquickshare).
 
 </details>
 
@@ -157,6 +159,7 @@ RUST_LOG=dropbridge=debug cargo run --release
 - Feature: The Quick Share dialog has an "Accept & Show" button that shows the received file in Finder when it arrives.
 - Enhancement: The "received" notification names the file, for example "photo.jpg and 2 more from Pixel 8".
 - Enhancement: The Quick Share dialog says whether the phone is sending files, a link or text, and keeps long text and file lists short.
+- Feature: iPhones, iPads and other Macs near this Mac can AirDrop to your Android phones through it. The phone's Quick Share prompt accepts or declines, as for any share; `--no-nearby` turns this off.
 - Security: Incoming files whose names could leave the download folder (such as "../file") are declined, also with `--auto-accept`.
 
 </details>

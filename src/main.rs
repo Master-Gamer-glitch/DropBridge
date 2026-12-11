@@ -32,7 +32,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(600);
 const USAGE: &str = "\
 dropbridge: show Android phones in macOS AirDrop, and receive Quick Share on this Mac
 
-USAGE: dropbridge [--auto-accept] [--download-dir <path>] [--test-peer]
+USAGE: dropbridge [--auto-accept] [--download-dir <path>] [--no-nearby] [--test-peer]
        dropbridge doctor      check the setup and list Quick Share devices in reach
        dropbridge qr [<file>...]
                               show a QR code to scan on a phone that doesn't show up in AirDrop;
@@ -40,6 +40,8 @@ USAGE: dropbridge [--auto-accept] [--download-dir <path>] [--test-peer]
 
   --auto-accept          accept incoming Quick Share files without asking
   --download-dir <path>  where incoming files go (default: ~/Downloads)
+  --no-nearby            don't let iPhones and Macs near this Mac AirDrop to the phones
+                         through it (by default they can; the phone accepts or declines)
   --test-peer            also show a \"dropbridge test\" device in AirDrop that saves
                          what you drop on it to the download folder (checks the AirDrop half)
 
@@ -52,11 +54,13 @@ struct Options {
     files: Vec<PathBuf>,
     auto_accept: bool,
     download_dir: Option<PathBuf>,
+    /// Nearby iPhones/Macs may send to the phones through this Mac; the phone decides.
+    nearby: bool,
     test_peer: bool,
 }
 
 fn parse_args() -> Result<Options> {
-    let mut o = Options { doctor: false, qr: false, files: Vec::new(), auto_accept: false, download_dir: None, test_peer: false };
+    let mut o = Options { doctor: false, qr: false, files: Vec::new(), auto_accept: false, download_dir: None, nearby: true, test_peer: false };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -64,6 +68,7 @@ fn parse_args() -> Result<Options> {
             "qr" => o.qr = true,
             "--auto-accept" => o.auto_accept = true,
             "--test-peer" => o.test_peer = true,
+            "--no-nearby" => o.nearby = false,
             "--download-dir" => o.download_dir = Some(args.next().context("--download-dir needs a path")?.into()),
             "-V" | "--version" => {
                 println!("dropbridge {}", env!("CARGO_PKG_VERSION"));
@@ -78,6 +83,14 @@ fn parse_args() -> Result<Options> {
         }
     }
     Ok(o)
+}
+
+/// What every AirDrop receiver shares.
+struct AirDrop {
+    tls: tokio_rustls::TlsAcceptor,
+    spool: PathBuf,
+    /// Nearby iPhones/Macs may send through this Mac; the phone's Quick Share prompt decides.
+    nearby: bool,
 }
 
 /// One Android device shown in AirDrop.
@@ -120,8 +133,9 @@ async fn main() -> Result<()> {
         bail!("awdl0 is not available; AirDrop needs Wi-Fi turned on");
     }
 
+    let setup = AirDrop { tls, spool, nearby: opts.nearby };
     let downloads = opts.download_dir.clone().unwrap_or_else(|| home.join("Downloads"));
-    let _test = if opts.test_peer { Some(test_peer(downloads, &tls, &spool)?) } else { None };
+    let _test = if opts.test_peer { Some(test_peer(downloads, &setup)?) } else { None };
 
     let mut rqs = RQS::new(Visibility::Visible, None, opts.download_dir);
     let (send_tx, _) = rqs.run().await?;
@@ -139,7 +153,7 @@ async fn main() -> Result<()> {
             _ = term.recv() => break,
             _ = int.recv() => break,
             ev = disc.recv() => match ev {
-                Some(ev) => on_discovery(ev, &mut names, &mut peers, &tls, &spool, &send_tx, &rqs),
+                Some(ev) => on_discovery(ev, &mut names, &mut peers, &setup, &send_tx, &rqs),
                 None => break,
             },
             Some((ip, name)) = learned.recv() => {
@@ -147,7 +161,7 @@ async fn main() -> Result<()> {
                 if names.learn(ip, &name) {
                     if let Some(addr) = peers.get(&ip).map(|p| p.addr.lock().unwrap().clone()) {
                         let ev = discovery::Event::Found { ip, name: None, addr, qr: false };
-                        on_discovery(ev, &mut names, &mut peers, &tls, &spool, &send_tx, &rqs);
+                        on_discovery(ev, &mut names, &mut peers, &setup, &send_tx, &rqs);
                     }
                 }
             }
@@ -164,8 +178,7 @@ fn on_discovery(
     ev: discovery::Event,
     names: &mut names::Names,
     peers: &mut HashMap<std::net::Ipv4Addr, Peer>,
-    tls: &tokio_rustls::TlsAcceptor,
-    spool: &std::path::Path,
+    setup: &AirDrop,
     send_tx: &mpsc::Sender<SendInfo>,
     rqs: &RQS,
 ) {
@@ -194,7 +207,7 @@ fn on_discovery(
         }
         peers.remove(&ip); // name changed (e.g. hidden -> visible): re-advertise
     }
-    match add_peer(ip, &name, &addr, tls, spool, send_tx, rqs) {
+    match add_peer(ip, &name, &addr, setup, send_tx, rqs) {
         Ok(p) => {
             log::info!("{name} ({ip}) is now in AirDrop");
             peers.insert(ip, p);
@@ -207,8 +220,7 @@ fn add_peer(
     ip: std::net::Ipv4Addr,
     name: &str,
     addr: &str,
-    tls: &tokio_rustls::TlsAcceptor,
-    spool: &std::path::Path,
+    setup: &AirDrop,
     send_tx: &mpsc::Sender<SendInfo>,
     rqs: &RQS,
 ) -> Result<Peer> {
@@ -220,7 +232,7 @@ fn add_peer(
             Box::pin(send_files(send_tx.clone(), msgs.clone(), name.clone(), target, files))
         })
     };
-    let (ad, server) = advertise_peer(&ip.to_string(), name, forward, tls, spool)?;
+    let (ad, server) = advertise_peer(&ip.to_string(), name, forward, setup)?;
     Ok(Peer { name: name.to_string(), addr, _ad: ad, server })
 }
 
@@ -229,8 +241,7 @@ fn advertise_peer(
     key: &str,
     name: &str,
     forward: airdrop::Forward,
-    tls: &tokio_rustls::TlsAcceptor,
-    spool: &std::path::Path,
+    setup: &AirDrop,
 ) -> Result<(bonjour::Advertisement, JoinHandle<()>)> {
     // Stable per device so Finder keeps one entry across restarts. The Mac's hostname is
     // mixed in so two Macs bridging the same phone don't fight over one AirDrop hostname.
@@ -243,14 +254,20 @@ fn advertise_peer(
     let listener = airdrop::bind()?;
     let port = listener.local_addr()?.port();
     // Short marker: Finder shows about two lines per name, so a long prefix cuts off the phone name.
-    let receiver = airdrop::Receiver { name: format!("🌉 {name}"), model: "Android".into(), spool: spool.join(&tag), forward };
+    let receiver = airdrop::Receiver {
+        name: format!("🌉 {name}"),
+        model: "Android".into(),
+        spool: setup.spool.join(&tag),
+        forward,
+        nearby: setup.nearby.then(airdrop::Nearby::default),
+    };
     let ad = bonjour::advertise(&tag, &format!("dropbridge-{tag}"), port, AIRDROP_FLAGS)?;
     log::debug!("{name}: service {tag}._airdrop._tcp, host dropbridge-{tag}.local, port {port}");
-    Ok((ad, tokio::spawn(airdrop::serve(listener, tls.clone(), Arc::new(receiver)))))
+    Ok((ad, tokio::spawn(airdrop::serve(listener, setup.tls.clone(), Arc::new(receiver)))))
 }
 
 /// `--test-peer`: an AirDrop device that just copies received files (and link .txt files) into `dir`.
-fn test_peer(dir: PathBuf, tls: &tokio_rustls::TlsAcceptor, spool: &std::path::Path) -> Result<(bonjour::Advertisement, JoinHandle<()>)> {
+fn test_peer(dir: PathBuf, setup: &AirDrop) -> Result<(bonjour::Advertisement, JoinHandle<()>)> {
     let forward: airdrop::Forward = Arc::new(move |files| {
         let dir = dir.clone();
         Box::pin(async move {
@@ -262,7 +279,7 @@ fn test_peer(dir: PathBuf, tls: &tokio_rustls::TlsAcceptor, spool: &std::path::P
             Ok(())
         })
     });
-    advertise_peer("test", "dropbridge test", forward, tls, spool)
+    advertise_peer("test", "dropbridge test", forward, setup)
 }
 
 /// Send files over Quick Share; resolves when the phone finished receiving them.

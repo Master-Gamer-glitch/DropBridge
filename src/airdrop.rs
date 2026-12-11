@@ -3,13 +3,15 @@
 //! Protocol (as spoken by macOS 26 sharingd): HTTPS on AWDL, chunked request bodies,
 //! `POST /Discover` -> name, `POST /Ask` -> accept, `POST /Upload` -> dvzip/cpio stream.
 //! A link comes as an `/Ask` with `Items` (URL strings) and no `Files`, and no `/Upload` follows.
+//! Nearby iPhones and Macs reach the receiver over AWDL too (`Nearby`): their files go to the
+//! phone like this Mac's, and the phone's Quick Share prompt decides.
 
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
@@ -30,6 +32,31 @@ pub struct Receiver {
     pub model: String,
     pub spool: PathBuf,
     pub forward: Forward,
+    /// None: serve only this Mac's Finder.
+    pub nearby: Option<Nearby>,
+}
+
+/// Nearby senders: the phone's own Quick Share prompt accepts or declines. Only one of their
+/// transfers runs per phone at a time, so a stranger can't queue prompts or fill the spool.
+#[derive(Default)]
+pub struct Nearby {
+    busy: AtomicBool,
+}
+
+impl Nearby {
+    fn claim(&self) -> Option<Claim<'_>> {
+        // Lazy: a Claim built and dropped when busy would free the phone.
+        (!self.busy.swap(true, Ordering::AcqRel)).then(|| Claim(&self.busy))
+    }
+}
+
+/// A running nearby transfer; frees the phone for the next one when dropped.
+struct Claim<'a>(&'a AtomicBool);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Lets a listener accept connections arriving over AWDL (SO_RECV_ANYIF).
@@ -67,18 +94,19 @@ pub async fn serve(listener: TcpListener, tls: TlsAcceptor, rx: Arc<Receiver>) {
                 continue;
             }
         };
-        // Serve only this Mac's Finder. AWDL reaches nearby Macs too, and their files would pass
-        // through this Mac; refusing them also keeps the phone out of their AirDrop list.
+        // AWDL reaches nearby iPhones and Macs too. Without `nearby` they are refused, which also
+        // keeps the phone out of their AirDrop list; with it, they must be allowed per transfer.
         let own = from.ip().is_loopback() || matches!(from.ip(), IpAddr::V6(ip) if Some(ip) == crate::bonjour::awdl_address());
-        if !own {
-            log::debug!("ignoring AirDrop connection from another Mac at {from}");
+        if !own && rx.nearby.is_none() {
+            log::debug!("ignoring AirDrop connection from another device at {from}");
             continue;
         }
+        let remote = (!own).then(|| from.ip());
         let (tls, rx) = (tls.clone(), rx.clone());
         tokio::spawn(async move {
             match tls.accept(tcp).await {
                 Ok(stream) => {
-                    if let Err(e) = handle(stream, &rx).await {
+                    if let Err(e) = handle(stream, &rx, remote).await {
                         log::warn!("AirDrop connection from {from}: {e:#}");
                     }
                 }
@@ -99,7 +127,8 @@ impl Request {
     }
 }
 
-async fn handle<S: AsyncRead + tokio::io::AsyncWrite + Unpin>(stream: S, rx: &Receiver) -> Result<()> {
+/// `remote`: the sender's address when it is another device, not this Mac.
+async fn handle<S: AsyncRead + tokio::io::AsyncWrite + Unpin>(stream: S, rx: &Receiver, remote: Option<IpAddr>) -> Result<()> {
     let mut conn = BufReader::new(stream);
     loop {
         let Some(req) = read_head(&mut conn).await? else { return Ok(()) };
@@ -112,16 +141,38 @@ async fn handle<S: AsyncRead + tokio::io::AsyncWrite + Unpin>(stream: S, rx: &Re
             }
             "/Ask" => {
                 let ask = parse_ask(&body.read_all(&mut conn).await?).unwrap_or_default();
-                log_ask(&ask, &rx.name);
+                log_ask(&ask, &rx.name, remote);
                 let reply = plist_bytes(plist_dict(&[("ReceiverComputerName", &rx.name), ("ReceiverModelName", &rx.model)]))?;
-                // Links get no /Upload, so they are forwarded now and the phone's answer is the Ask's.
-                if ask.files > 0 || ask.links.is_empty() {
+                // A nearby sender's link goes out now, so it needs the phone free now.
+                let link_only = ask.files == 0 && !ask.links.is_empty();
+                let claim = remote.and(rx.nearby.as_ref()).filter(|_| link_only).and_then(Nearby::claim);
+                let refused = remote.is_some() && (rx.nearby.is_none() || (ask.files == 0 && claim.is_none()));
+                if refused {
+                    (403, Vec::new()) // senders treat any non-200 Ask as declined
+                } else if ask.files > 0 || ask.links.is_empty() {
                     (200, reply)
                 } else if let Err(e) = send_links(&ask.links, rx).await {
+                    // Links get no /Upload, so they are forwarded now and the phone's answer is the Ask's.
                     log::warn!("link to {} failed: {e:#}", rx.name);
                     (500, Vec::new()) // the body was read, so the connection stays usable
                 } else {
                     (200, reply)
+                }
+            }
+            "/Upload" if remote.is_some() => {
+                let claim = rx.nearby.as_ref().and_then(Nearby::claim);
+                if claim.is_none() {
+                    log::info!("refused an upload to {} from {remote:?}: nearby sending is off or busy", rx.name);
+                    respond(conn.get_mut(), 403, &[], true).await?; // body left unread: close
+                    return Ok(());
+                }
+                match upload(&req, &mut body, &mut conn, rx).await {
+                    Ok(()) => (200, Vec::new()),
+                    Err(e) => {
+                        log::warn!("transfer to {} from {remote:?} failed: {e:#}", rx.name);
+                        respond(conn.get_mut(), 500, &[], true).await?;
+                        return Ok(());
+                    }
                 }
             }
             "/Upload" => match upload(&req, &mut body, &mut conn, rx).await {
@@ -346,6 +397,7 @@ impl Body {
 async fn respond<W: tokio::io::AsyncWrite + Unpin>(w: &mut W, status: u16, body: &[u8], close: bool) -> Result<()> {
     let reason = match status {
         200 => "OK",
+        403 => "Forbidden",
         404 => "Not Found",
         _ => "Internal Server Error",
     };
@@ -406,8 +458,12 @@ fn parse_ask(body: &[u8]) -> Option<Ask> {
     })
 }
 
-fn log_ask(ask: &Ask, to: &str) {
-    let Ask { from, files, links, keys } = ask;
+fn log_ask(ask: &Ask, to: &str, remote: Option<IpAddr>) {
+    let Ask { files, links, keys, .. } = ask;
+    let from = match remote {
+        Some(ip) => format!("nearby {:?} ({ip})", ask.from),
+        None => ask.from.clone(),
+    };
     match (files, links.len()) {
         (0, 0) => log::info!("{from} sent {to} an ask with nothing to forward (keys: {})", keys.join(", ")),
         (0, n) => log::info!("{from} wants to send {n} link(s) to {to}"),
@@ -479,10 +535,12 @@ mod tests {
         assert_eq!(parse_ask(&ask_body(vec![])).unwrap().keys.len(), 0);
     }
 
-    /// POSTs an Ask over an in-memory connection; returns the status line and what was forwarded.
-    async fn ask_over_http(body: Vec<u8>, accept: bool) -> (String, Vec<(String, String)>) {
-        let spool = std::env::temp_dir().join(format!("dropbridge-test-{}-{accept}", std::process::id()));
-        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    type Got = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    /// A receiver whose phone accepts or declines; `nearby`: nearby devices may send.
+    fn receiver(tag: &str, accept: bool, nearby: bool) -> (Receiver, Got) {
+        let spool = std::env::temp_dir().join(format!("dropbridge-test-{}-{tag}", std::process::id()));
+        let got: Got = Arc::default();
         let g = got.clone();
         let forward: Forward = Arc::new(move |files: Vec<PathBuf>| {
             let g = g.clone();
@@ -496,18 +554,101 @@ mod tests {
                 Ok(())
             })
         });
-        let rx = Receiver { name: "phone".into(), model: "Android".into(), spool: spool.clone(), forward };
+        let nearby = nearby.then(Nearby::default);
+        (Receiver { name: "phone".into(), model: "Android".into(), spool, forward, nearby }, got)
+    }
+
+    /// POSTs over an in-memory connection; returns the status line.
+    async fn post(rx: &Receiver, remote: Option<IpAddr>, path: &str, headers: &str, body: &[u8]) -> String {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let head = format!("POST /Ask HTTP/1.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-        client.write_all(&[head.as_bytes(), &body].concat()).await.unwrap();
-        handle(server, &rx).await.unwrap();
+        let head = format!("POST {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        client.write_all(&[head.as_bytes(), body].concat()).await.unwrap();
+        handle(server, rx, remote).await.unwrap();
         let mut resp = Vec::new();
         client.read_to_end(&mut resp).await.unwrap();
+        String::from_utf8_lossy(&resp).lines().next().unwrap_or_default().to_string()
+    }
+
+    /// POSTs an Ask from this Mac; returns the status line and what was forwarded.
+    async fn ask_over_http(body: Vec<u8>, accept: bool) -> (String, Vec<(String, String)>) {
+        let (rx, got) = receiver(&format!("ask-{accept}"), accept, false);
+        let status = post(&rx, None, "/Ask", "", &body).await;
         // The temp file and its directory are gone afterwards.
-        assert!(std::fs::read_dir(&spool).map_or(true, |mut d| d.next().is_none()));
-        let _ = std::fs::remove_dir_all(&spool);
+        assert!(std::fs::read_dir(&rx.spool).map_or(true, |mut d| d.next().is_none()));
+        let _ = std::fs::remove_dir_all(&rx.spool);
         let got = got.lock().unwrap().clone();
-        (String::from_utf8_lossy(&resp).lines().next().unwrap_or_default().to_string(), got)
+        (status, got)
+    }
+
+    const NEARBY: Option<IpAddr> = Some(IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 7)));
+
+    fn nearby_file_ask(names: &[&str]) -> Vec<u8> {
+        let files = names.iter().map(|n| plist::Value::Dictionary(plist_dict(&[("FileName", n)]))).collect();
+        ask_body(vec![("SenderComputerName", "Sam's iPhone".into()), ("Files", plist::Value::Array(files))])
+    }
+
+    /// One stored cpio entry "a.txt" = "hi", as Finder uploads it.
+    fn cpio_upload() -> Vec<u8> {
+        let entry = |name: &str, mode: u32, data: &[u8]| {
+            let mut e = format!("070707{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:011o}{:06o}{:011o}", 0, 1, mode, 0, 0, 1, 0, 0, name.len() + 1, data.len()).into_bytes();
+            e.extend_from_slice(name.as_bytes());
+            e.push(0);
+            e.extend_from_slice(data);
+            e
+        };
+        [entry("./a.txt", 0o100644, b"hi"), entry("TRAILER!!!", 0, b"")].concat()
+    }
+
+    #[tokio::test]
+    async fn nearby_files_go_to_the_phone_which_decides() {
+        let (upload, ctype) = (cpio_upload(), "Content-Type: application/x-cpio\r\n");
+        let (rx, got) = receiver("nearby-yes", true, true);
+        assert_eq!(post(&rx, NEARBY, "/Ask", "", &nearby_file_ask(&["a.txt"])).await, "HTTP/1.1 200 OK");
+        assert_eq!(post(&rx, NEARBY, "/Upload", ctype, &upload).await, "HTTP/1.1 200 OK");
+        assert_eq!(*got.lock().unwrap(), [("a.txt".to_string(), "hi".to_string())]);
+        let _ = std::fs::remove_dir_all(&rx.spool);
+        // The phone declines: the sender sees it failed.
+        let (rx, _) = receiver("nearby-declined", false, true);
+        assert_eq!(post(&rx, NEARBY, "/Upload", ctype, &upload).await, "HTTP/1.1 500 Internal Server Error");
+        let _ = std::fs::remove_dir_all(&rx.spool);
+    }
+
+    #[tokio::test]
+    async fn nearby_off_refuses_other_devices() {
+        let (rx, got) = receiver("nearby-off", true, false);
+        let link = ask_body(vec![("Items", strings(&["https://example.com"]))]);
+        assert_eq!(post(&rx, NEARBY, "/Ask", "", &link).await, "HTTP/1.1 403 Forbidden");
+        assert_eq!(post(&rx, NEARBY, "/Ask", "", &nearby_file_ask(&["a.txt"])).await, "HTTP/1.1 403 Forbidden");
+        assert_eq!(post(&rx, NEARBY, "/Upload", "Content-Type: application/x-cpio\r\n", &cpio_upload()).await, "HTTP/1.1 403 Forbidden");
+        assert!(got.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nearby_links_and_empty_asks() {
+        let (rx, got) = receiver("nearby-link", true, true);
+        let link = ask_body(vec![("Items", strings(&["https://example.com"]))]);
+        assert_eq!(post(&rx, NEARBY, "/Ask", "", &link).await, "HTTP/1.1 200 OK");
+        assert_eq!(got.lock().unwrap().len(), 1);
+        // An Ask with nothing to send is refused.
+        assert_eq!(post(&rx, NEARBY, "/Ask", "", &ask_body(vec![])).await, "HTTP/1.1 403 Forbidden");
+        let _ = std::fs::remove_dir_all(&rx.spool);
+    }
+
+    #[tokio::test]
+    async fn one_nearby_transfer_per_phone_at_a_time() {
+        let (upload, ctype) = (cpio_upload(), "Content-Type: application/x-cpio\r\n");
+        let (rx, got) = receiver("nearby-busy", true, true);
+        let link = ask_body(vec![("Items", strings(&["https://example.com"]))]);
+        let held = rx.nearby.as_ref().unwrap().claim().expect("free at first");
+        assert!(rx.nearby.as_ref().unwrap().claim().is_none());
+        // While one nearby transfer runs, other nearby ones are refused; this Mac's are not.
+        assert_eq!(post(&rx, NEARBY, "/Upload", ctype, &upload).await, "HTTP/1.1 403 Forbidden");
+        assert_eq!(post(&rx, NEARBY, "/Ask", "", &link).await, "HTTP/1.1 403 Forbidden");
+        assert_eq!(post(&rx, None, "/Upload", ctype, &upload).await, "HTTP/1.1 200 OK");
+        drop(held);
+        assert_eq!(post(&rx, NEARBY, "/Upload", ctype, &upload).await, "HTTP/1.1 200 OK");
+        assert_eq!(got.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&rx.spool);
     }
 
     #[tokio::test]
