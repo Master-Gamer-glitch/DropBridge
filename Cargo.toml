@@ -21,7 +21,7 @@ plist = "1.7"
 qrcode = { version = "0.14", default-features = false }
 # Fork of Martichou/rquickshare at 378d8ae plus an optional per-transfer sender name
 # (SendInfo.sender_name), so nearby senders aren't shown as this Mac on the phone.
-rqs_lib = { git = "https://github.com/Master-Gamer-glitch/rquickshare", rev = "650faedf6c8a6984bd636ed9ae409007cb958802", default-features = false }
+rqs_lib = { git = "https://github.com/Master-Gamer-glitch/rquickshare", rev = "17d22d863e611ff152a4397e349dc334afc3c219", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2.2"
 sha2 = "0.10"

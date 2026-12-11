@@ -12,7 +12,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{bail, Context, Result};
@@ -23,10 +23,17 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::archive::{self, CpioExtractor};
 
-/// Called with the received files and, for a nearby device, its name; resolves when the real
-/// device accepted them.
+/// What a sender dropped on a receiver.
+#[derive(Debug, PartialEq)]
+pub enum Payload {
+    Files(Vec<PathBuf>),
+    Links(Vec<String>),
+}
+
+/// Called with what was received and, for a nearby device, its name; resolves when the real
+/// device accepted it.
 pub type Forward =
-    Arc<dyn Fn(Vec<PathBuf>, Option<String>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
+    Arc<dyn Fn(Payload, Option<String>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
 pub struct Receiver {
     /// Shown under the icon in Finder.
@@ -239,7 +246,7 @@ async fn upload<R: AsyncBufRead + Unpin>(
         tokio::fs::create_dir_all(&dir).await?;
         let files = receive(&ctype, body, conn, &dir).await?;
         log::info!("received {} file(s) for {}, forwarding", files.len(), rx.name);
-        (rx.forward)(files, from).await
+        (rx.forward)(Payload::Files(files), from).await
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -266,22 +273,10 @@ fn sender_name(raw: &str) -> String {
     format!("{}…", name[..cut].trim_end())
 }
 
-/// Spool subdirectories for links; unique so concurrent asks don't share one.
-static LINK_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Sends links as a small text file: rqs_lib can only send files, not Quick Share text.
+/// Links go to the phone as Quick Share links, so it offers to open them.
 async fn send_links(links: &[String], rx: &Receiver, from: Option<String>) -> Result<()> {
-    let dir = rx.spool.join(format!("links-{}", LINK_SEQ.fetch_add(1, Ordering::Relaxed)));
-    let result = async {
-        tokio::fs::create_dir_all(&dir).await?;
-        let file = dir.join(link_file_name(links));
-        tokio::fs::write(&file, links.join("\n") + "\n").await?;
-        log::info!("forwarding {} link(s) to {} as {:?}", links.len(), rx.name, file.file_name().unwrap_or_default());
-        (rx.forward)(vec![file], from).await
-    }
-    .await;
-    let _ = tokio::fs::remove_dir_all(&dir).await;
-    result
+    log::info!("forwarding {} link(s) to {}", links.len(), rx.name);
+    (rx.forward)(Payload::Links(links.to_vec()), from).await
 }
 
 async fn receive<R: AsyncBufRead + Unpin>(
@@ -520,6 +515,7 @@ fn parse_ask(body: &[u8]) -> Option<Ask> {
     let links = links
         .filter_map(|v| v.as_string())
         .map(str::trim)
+        .map(trim_encoded_space)
         .filter(|u| !u.is_empty() && u.len() <= MAX_LINK_LEN && !u.chars().any(char::is_control));
     Some(Ask {
         from: d.get("SenderComputerName").and_then(|v| v.as_string()).unwrap_or("?").to_string(),
@@ -543,21 +539,16 @@ fn log_ask(ask: &Ask, to: &str, remote: Option<IpAddr>) {
     }
 }
 
-/// Name on the phone, e.g. "Link - example.com.txt". A .txt opens everywhere on Android
-/// (viewers usually make URLs tappable); .webloc/.url don't open there and .html would run content.
-fn link_file_name(links: &[String]) -> String {
-    let host = links.first().and_then(|u| link_host(u)).unwrap_or_default().to_lowercase();
-    let host: String = host.chars().filter(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')).take(50).collect();
-    let host = host.trim_matches('.');
-    let kind = if links.len() > 1 { "Links" } else { "Link" };
-    if host.is_empty() { format!("{kind}.txt") } else { format!("{kind} - {host}.txt") }
-}
-
-/// "https://user@www.example.com:8080/x" -> "example.com"; None without "scheme://".
-fn link_host(url: &str) -> Option<&str> {
-    let authority = url.split_once("://")?.1.split(['/', '?', '#']).next()?;
-    let host = authority.rsplit('@').next()?.split(':').next()?;
-    Some(host.strip_prefix("www.").unwrap_or(host))
+/// Drops encoded whitespace some apps leave at the end of a shared URL ("…/page%0A"),
+/// which would otherwise point at another page.
+fn trim_encoded_space(url: &str) -> &str {
+    let mut u = url;
+    while let Some(rest) = ["%0A", "%0D", "%20", "%09"].iter().find_map(|e| {
+        u.len().checked_sub(3).filter(|&i| u.is_char_boundary(i) && u[i..].eq_ignore_ascii_case(e)).map(|i| &u[..i])
+    }) {
+        u = rest;
+    }
+    u
 }
 
 #[cfg(test)]
@@ -615,12 +606,17 @@ mod tests {
         let spool = std::env::temp_dir().join(format!("dropbridge-test-{}-{tag}", std::process::id()));
         let (got, froms): (Got, Froms) = (Arc::default(), Arc::default());
         let (g, fr) = (got.clone(), froms.clone());
-        let forward: Forward = Arc::new(move |files: Vec<PathBuf>, from: Option<String>| {
+        let forward: Forward = Arc::new(move |payload: Payload, from: Option<String>| {
             let g = g.clone();
             fr.lock().unwrap().push(from);
             Box::pin(async move {
-                for f in files {
-                    g.lock().unwrap().push((f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&f)?));
+                match payload {
+                    Payload::Files(files) => {
+                        for f in files {
+                            g.lock().unwrap().push((f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&f)?));
+                        }
+                    }
+                    Payload::Links(links) => g.lock().unwrap().push(("links".into(), links.join("\n"))),
                 }
                 if !accept {
                     bail!("declined");
@@ -734,7 +730,7 @@ mod tests {
         let body = ask_body(vec![("Items", strings(&["https://www.example.com/a", "https://b.org"]))]);
         let (status, got) = ask_over_http(body.clone(), true).await;
         assert_eq!(status, "HTTP/1.1 200 OK");
-        assert_eq!(got, [("Links - example.com.txt".to_string(), "https://www.example.com/a\nhttps://b.org\n".to_string())]);
+        assert_eq!(got, [("links".to_string(), "https://www.example.com/a\nhttps://b.org".to_string())]);
         let (status, got) = ask_over_http(body, false).await;
         assert!(status.starts_with("HTTP/1.1 500"), "{status}");
         assert_eq!(got.len(), 1);
@@ -763,15 +759,11 @@ mod tests {
     }
 
     #[test]
-    fn file_names() {
-        let name = |v: &[&str]| link_file_name(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(name(&["https://www.Example.com/path/x?q=1#f"]), "Link - example.com.txt");
-        assert_eq!(name(&["https://u:p@news.site.org:8443"]), "Link - news.site.org.txt");
-        assert_eq!(name(&["https://a.io", "https://b.io"]), "Links - a.io.txt");
-        assert_eq!(name(&["mailto:me@x.com"]), "Link.txt");
-        assert_eq!(name(&["https://.."]), "Link.txt");
-        assert_eq!(name(&["https://ex\u{7}am\u{202e}ple.com\\x"]), "Link - example.comx.txt");
-        assert_eq!(name(&["https://bücher.de"]), "Link - bücher.de.txt");
-        assert_eq!(name(&[&format!("https://{}.com", "a".repeat(200))]), format!("Link - {}.txt", "a".repeat(50)));
+    fn trims_encoded_space_at_the_end() {
+        assert_eq!(trim_encoded_space("https://docs.sidestore.io/x%0A"), "https://docs.sidestore.io/x");
+        assert_eq!(trim_encoded_space("https://a.io/x%0d%0A%20"), "https://a.io/x");
+        assert_eq!(trim_encoded_space("https://a.io/%0Ax"), "https://a.io/%0Ax");
+        assert_eq!(trim_encoded_space("%0A"), "");
+        assert_eq!(trim_encoded_space("é%0"), "é%0");
     }
 }
