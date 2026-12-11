@@ -148,6 +148,20 @@ RUST_LOG=dropbridge=debug cargo run --release
 ## Changelog
 
 <details>
+<summary><b>v0.2.0</b></summary>
+
+### v0.2.0
+
+- Feature: Links, text and Wi-Fi networks shared from Android are no longer lost. They are copied to the clipboard, and the dialog can open a link (web links only).
+- Feature: Links AirDropped to a phone (for example Safari → Share → AirDrop) reach it as a small text file named after the site, instead of being dropped.
+- Feature: The Quick Share dialog has an "Accept & Show" button that shows the received file in Finder when it arrives.
+- Enhancement: The "received" notification names the file, for example "photo.jpg and 2 more from Pixel 8".
+- Enhancement: The Quick Share dialog says whether the phone is sending files, a link or text, and keeps long text and file lists short.
+- Security: Incoming files whose names could leave the download folder (such as "../file") are declined, also with `--auto-accept`.
+
+</details>
+
+<details>
 <summary><b>v0.1.2</b></summary>
 
 ### v0.1.2
