@@ -4,11 +4,12 @@
 
 **AirDrop ↔ Quick Share for Mac and Android**, over your Wi-Fi. No app on the phone, no pairing, no cloud.
 
-Fork of [Aayushkalikote/DropBridge](https://github.com/Aayushkalikote/DropBridge). Adds:
+Fork of [DropBridge](https://github.com/Aayushkalikote/DropBridge) by **[Aayush Kalikote](https://github.com/Aayushkalikote)**, who built the whole bridge this fork stands on. Thank you! 🙏 This fork adds:
 - Links and text both ways (an AirDropped link opens on the phone; links from Android are copied to the Mac's clipboard).
 - iPhones near the Mac can AirDrop to the Android phone, through the Mac. The phone's prompt shows who's really sending.
 - And back: those iPhones show up in Android's Quick Share. What you send there arrives on the iPhone over AirDrop.
 - "Accept & Show" on the Mac, and notifications that name the file.
+- Folders AirDropped to the phone arrive as one zip.
 
 ## Run
 
@@ -62,7 +63,22 @@ Uninstall: delete the binary and `~/Library/Application Support/dropbridge` and 
 
 Development: `cargo test`, and `RUST_LOG=dropbridge=debug cargo run --release -- --test-peer`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Credits
+
+- **[Aayush Kalikote](https://github.com/Aayushkalikote)**: a special thanks for creating [DropBridge](https://github.com/Aayushkalikote/DropBridge). The AirDrop receiver, the Finder integration, the Quick Share discovery, the QR pairing and the release setup are all theirs; this fork only builds on top. If DropBridge helps you, star the original.
+- [Martichou/rquickshare](https://github.com/Martichou/rquickshare): the Quick Share library (`rqs_lib`) both use.
+- [seemoo-lab/OpenDrop](https://github.com/seemoo-lab/opendrop): the open AirDrop research the AirDrop sender is modelled on.
+
 ## Changelog
+
+<details>
+<summary><b>v0.2.2</b></summary>
+
+### v0.2.2
+
+- Docs: The README credits and thanks the original DropBridge author and the projects this fork builds on.
+
+</details>
 
 <details>
 <summary><b>v0.2.1</b></summary>
