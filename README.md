@@ -31,7 +31,7 @@ On the phone: **same Wi-Fi** as the Mac, and Quick Share → *Who can share with
 | iPhone → Android | Near the Mac: **AirDrop** → "🌉 phone name" → accept on the phone |
 | Android → iPhone | Share → **Quick Share** → the iPhone → accept the AirDrop on the iPhone |
 
-For Android → iPhone, the iPhone must be near the Mac, unlocked, with AirDrop on **Everyone for 10 Minutes**. If it doesn't show up in Quick Share, open Finder → AirDrop on the Mac: iPhones only announce themselves while an Apple device is looking. It shows under its real name once it has AirDropped through the Mac, otherwise as "iPhone".
+For Android → iPhone, the iPhone must be near the Mac, unlocked, with AirDrop on **Everyone for 10 Minutes**. DropBridge finds it within 5 minutes and keeps it listed, then wakes it for AirDrop when you send. It shows as "iPhone" until it tells the Mac its name (in Everyone mode, or after it AirDrops through the Mac).
 
 ## Options
 
@@ -69,7 +69,7 @@ Development: `cargo test`, and `RUST_LOG=dropbridge=debug cargo run --release --
 - Feature: iPhones, iPads and other Macs near this Mac can AirDrop to your Android phones through it. The phone's Quick Share prompt shows who is really sending ("Sam's iPhone wants to share") and accepts or declines, as for any share; `--no-nearby` turns this off.
 - Fix: When the phone can't be reached, the Mac shows the transfer failed at once, instead of waiting up to 10 minutes.
 - Security: Incoming files whose names could leave the download folder (such as "../file") are declined, also with `--auto-accept`.
-- Feature: iPhones near this Mac show up in Android's Quick Share. Files, links and text sent there go to the iPhone over AirDrop. For files the iPhone's AirDrop prompt decides before the phone sends anything. `--no-nearby` turns this off too.
+- Feature: iPhones near this Mac show up in Android's Quick Share. Files, links and text sent there go to the iPhone over AirDrop. For files the iPhone's AirDrop prompt decides before the phone sends anything. DropBridge finds iPhones and wakes them for AirDrop itself, with no Finder window; an iPhone stays listed for an hour after it was last seen. `--no-nearby` turns this off too.
 - Enhancement: DropBridge runs on two worker threads instead of one per CPU core. It uses about 3 MB of memory.
 - Enhancement: AirDrop uploads compressed with gzip are accepted.
 - Docs: The README is shorter and explains how to build and run this fork.

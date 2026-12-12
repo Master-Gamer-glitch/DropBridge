@@ -10,6 +10,7 @@ mod inbound;
 mod iphone;
 mod names;
 mod qr;
+mod sharing;
 mod tls;
 mod update;
 
