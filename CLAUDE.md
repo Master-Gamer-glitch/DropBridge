@@ -10,7 +10,7 @@ DropBridge is a single macOS-only Rust binary (macOS 26+). It makes Android phon
 
 ```sh
 cargo test --locked                          # what CI runs, plus cargo build --release --locked
-cargo test archive::tests::<name>            # one test; unit tests live only in airdrop.rs, archive.rs, discovery.rs, inbound.rs, qr.rs and update.rs
+cargo test archive::tests::<name>            # one test; unit tests live only in airdrop.rs, airdrop_send.rs, archive.rs, discovery.rs, inbound.rs, iphone.rs, qr.rs and update.rs
 cargo run --release -- --test-peer           # adds a "dropbridge test" AirDrop device; checks the Mac half without a phone
 RUST_LOG=dropbridge=debug cargo run --release
 cargo run --release -- doctor                # setup checks + lists Quick Share devices in reach
@@ -31,13 +31,19 @@ Changes that touch AirDrop or Quick Share behaviour need a real Mac and Android 
 
 **Android → Mac (Quick Share side, via `rqs_lib`):** `RQS` runs the receiver. `inbound.rs` watches the channel and asks through an `osascript` dialog (unless `--auto-accept`); it rejects unsafe file names, because rqs_lib joins them onto the download folder unchecked. rqs_lib only says whether text is a link, text or Wi-Fi at `Finished` (`text_type`/`text_payload`); at consent there is just `text_description`. On finish it notifies, copies text/links/Wi-Fi passwords with `pbcopy`, and opens http(s) links or reveals files only if the user picked Open / Accept & Show. Sender names flow back to `names.rs` via the `learn` channel.
 
+**Android → iPhone (`iphone.rs`, `airdrop_send.rs`):** `airdrop_send::browse` finds AirDrop receivers on AWDL (`bonjour.rs` browse/resolve with the AWDL flag; skips this Mac's own address). iPhones only advertise while an Apple device nearby is looking (Finder's AirDrop window) and in "Everyone for 10 Minutes". For each one, `iphone::run` starts an extra `RQS` (`RqsConfig`: device name, type Phone, own spool dir), so it appears in Android's Quick Share. It stops when the iPhone leaves. On a file consent, it AirDrops an Ask to the iPhone and accepts the Quick Share transfer only if the iPhone accepts; on `Finished` it uploads. Links and text are accepted first (rqs_lib only has their content after accepting), then offered. AirDrop facts learned from sharingd's log (`/usr/bin/log stream --predicate 'process == "sharingd" AND category BEGINSWITH "AirDrop"'`; in zsh `log` is a builtin):
+- No TLS client cert: iPhones reject self-signed ones (CertificateUnknown); the cert is optional.
+- sharingd closes the connection after answering `/Discover`, so the Ask needs a new one. iPhones answer Discover without a name for strangers, so the name comes from `airdrop::seen_name` (what that address called itself when it AirDropped here), else "iPhone".
+- The Ask's `SenderID` must be an `_airdrop._tcp` service the receiver can see ("Unable to match sender with existing connectable endpoints" otherwise, and the transfer fails after Accept). So the Ask goes out as the Android sender's own peer service (`airdrop::tag`, set in `advertise_peer`).
+- `/Upload` needs `TotalBytes` and the Ask's `TransferID` as headers. Gzipped `application/x-cpio` is accepted.
+
 `update.rs` checks the GitHub `releases/latest` redirect with `/usr/bin/curl` a minute after start and then daily, and notifies once per version (remembered in `update-notified`). It only works for releases whose tag matches `version` and has no `-suffix`.
 
 `tls.rs` creates a self-signed RSA cert in `~/Library/Application Support/dropbridge` with `/usr/bin/openssl`. `-addext` is required: without it LibreSSL makes an X.509 v1 cert, which rustls rejects.
 
 ## Dependency pins
 
-- `rqs_lib` is pinned to a git rev of Master-Gamer-glitch/rquickshare (branch `dropbridge-sender-name`) with `default-features = false`: Martichou/rquickshare at 378d8ae plus commits adding `SendInfo.sender_name`, `OutboundPayload::Url`/`Text`, and a Disconnected state when connecting fails. Drop the fork once that lands upstream.
+- `rqs_lib` is pinned to a git rev of Master-Gamer-glitch/rquickshare (branch `dropbridge-sender-name`) with `default-features = false`: Martichou/rquickshare at 378d8ae plus commits adding `SendInfo.sender_name`, `OutboundPayload::Url`/`Text`, a Disconnected state when connecting fails, `RqsConfig`/`RQS::new_with` (several receivers per process with their own name and type), and per-file `file_details` at consent. Drop the fork once that lands upstream.
 - `mdns-sd` must stay on the same Martichou fork/branch that `rqs_lib` uses, so only one copy builds. Bump both together.
 
 ## Release and packaging

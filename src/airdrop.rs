@@ -47,6 +47,26 @@ pub struct Receiver {
 
 /// Nearby senders: the phone's own Quick Share prompt accepts or declines. Only one of their
 /// transfers runs per phone at a time, so a stranger can't queue prompts or fill the spool.
+/// Every nearby sender's name by address, across phones: an iPhone that AirDropped to one is
+/// shown under that name when it is bridged the other way (it won't tell strangers its name).
+static SEEN: Mutex<Option<HashMap<IpAddr, String>>> = Mutex::new(None);
+
+pub(crate) fn seen_name(ip: IpAddr) -> Option<String> {
+    SEEN.lock().unwrap().as_ref()?.get(&ip).cloned()
+}
+
+/// Each phone's AirDrop service tag, by its IP. Relaying from that phone to an iPhone, the Ask
+/// says it's from this service: the iPhone only takes an Ask whose SenderID it can find nearby.
+static TAGS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+pub(crate) fn set_tag(key: &str, tag: &str) {
+    TAGS.lock().unwrap().get_or_insert_with(HashMap::new).insert(key.to_string(), tag.to_string());
+}
+
+pub(crate) fn tag(key: &str) -> Option<String> {
+    TAGS.lock().unwrap().as_ref()?.get(key).cloned()
+}
+
 #[derive(Default)]
 pub struct Nearby {
     busy: AtomicBool,
@@ -60,7 +80,13 @@ impl Nearby {
         if names.len() >= 64 {
             names.clear(); // bounded: senders come and go
         }
-        names.insert(ip, name);
+        names.insert(ip, name.clone());
+        let mut seen = SEEN.lock().unwrap();
+        let seen = seen.get_or_insert_with(HashMap::new);
+        if seen.len() >= 64 {
+            seen.clear();
+        }
+        seen.insert(ip, name);
     }
 
     fn name(&self, ip: IpAddr) -> String {
@@ -88,11 +114,20 @@ const SO_RECV_ANYIF: libc::c_int = 0x1104;
 pub fn bind() -> Result<TcpListener> {
     let s = Socket::new(Domain::IPV6, Type::STREAM, None)?;
     s.set_only_v6(true)?;
+    recv_anyif(&s)?;
+    s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)).into())?;
+    s.listen(16)?;
+    s.set_nonblocking(true)?;
+    Ok(TcpListener::from_std(s.into())?)
+}
+
+/// AWDL is a restricted interface: sockets talking over it, either way, need SO_RECV_ANYIF.
+pub(crate) fn recv_anyif(s: &Socket) -> Result<()> {
     let on: libc::c_int = 1;
     // SAFETY: setsockopt with a valid fd and an int-sized option value.
     let rc = unsafe {
         libc::setsockopt(
-            std::os::fd::AsRawFd::as_raw_fd(&s),
+            std::os::fd::AsRawFd::as_raw_fd(s),
             libc::SOL_SOCKET,
             SO_RECV_ANYIF,
             (&on as *const libc::c_int).cast(),
@@ -102,10 +137,7 @@ pub fn bind() -> Result<TcpListener> {
     if rc != 0 {
         return Err(io::Error::last_os_error()).context("SO_RECV_ANYIF");
     }
-    s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)).into())?;
-    s.listen(16)?;
-    s.set_nonblocking(true)?;
-    Ok(TcpListener::from_std(s.into())?)
+    Ok(())
 }
 
 pub async fn serve(listener: TcpListener, tls: TlsAcceptor, rx: Arc<Receiver>) {
@@ -139,13 +171,14 @@ pub async fn serve(listener: TcpListener, tls: TlsAcceptor, rx: Arc<Receiver>) {
     }
 }
 
-struct Request {
-    path: String,
+/// An HTTP head. `airdrop_send` reads responses with it too: `path` is then the status code.
+pub(crate) struct Request {
+    pub(crate) path: String,
     headers: Vec<(String, String)>,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 }
@@ -259,7 +292,7 @@ const MAX_SENDER_BYTES: usize = 22;
 
 /// A nearby sender's name for the phone's prompt. It comes from the sender, so control
 /// characters are dropped, and it is cut to what phones accept.
-fn sender_name(raw: &str) -> String {
+pub(crate) fn sender_name(raw: &str) -> String {
     let name: String = raw.chars().filter(|c| !c.is_control()).collect();
     let name = name.trim();
     if name.is_empty() || name == "?" {
@@ -301,12 +334,20 @@ async fn receive<R: AsyncBufRead + Unpin>(
         },
         "application/x-cpio" => {
             let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                let n = body.read(conn, &mut buf).await?;
-                if n == 0 {
-                    break;
+            let mut n = body.read(conn, &mut buf).await?;
+            if buf[..n].starts_with(&[0x1f, 0x8b]) {
+                // Gzipped, as OpenDrop and `airdrop_send` upload it.
+                let mut gz = flate2::write::GzDecoder::new(archive::Feed(cpio));
+                while n > 0 {
+                    std::io::Write::write_all(&mut gz, &buf[..n]).context("bad gzip upload")?;
+                    n = body.read(conn, &mut buf).await?;
                 }
-                cpio.feed(&buf[..n])?;
+                cpio = gz.finish().context("bad gzip upload")?.0;
+            } else {
+                while n > 0 {
+                    cpio.feed(&buf[..n])?;
+                    n = body.read(conn, &mut buf).await?;
+                }
             }
         }
         other => bail!("unsupported upload type {other:?}"),
@@ -314,7 +355,7 @@ async fn receive<R: AsyncBufRead + Unpin>(
     cpio.finish()
 }
 
-async fn read_head<R: AsyncBufRead + Unpin>(conn: &mut R) -> Result<Option<Request>> {
+pub(crate) async fn read_head<R: AsyncBufRead + Unpin>(conn: &mut R) -> Result<Option<Request>> {
     let mut line = String::new();
     if conn.read_line(&mut line).await? == 0 {
         return Ok(None);
@@ -345,7 +386,7 @@ async fn read_head<R: AsyncBufRead + Unpin>(conn: &mut R) -> Result<Option<Reque
 }
 
 /// Request body reader for `Transfer-Encoding: chunked` or `Content-Length`.
-enum Body {
+pub(crate) enum Body {
     Chunked { left: u64, done: bool },
     Length(u64),
 }
@@ -353,7 +394,7 @@ enum Body {
 const MAX_SMALL_BODY: usize = 16 << 20;
 
 impl Body {
-    fn new(req: &Request) -> Result<Self> {
+    pub(crate) fn new(req: &Request) -> Result<Self> {
         if req.header("Transfer-Encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
             return Ok(Body::Chunked { left: 0, done: false });
         }
@@ -418,7 +459,7 @@ impl Body {
         Ok(true)
     }
 
-    async fn read_all<R: AsyncBufRead + Unpin>(&mut self, conn: &mut R) -> Result<Vec<u8>> {
+    pub(crate) async fn read_all<R: AsyncBufRead + Unpin>(&mut self, conn: &mut R) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         let mut buf = [0u8; 16 * 1024];
         loop {

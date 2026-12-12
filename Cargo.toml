@@ -19,9 +19,9 @@ mdns-sd = { git = "https://github.com/Martichou/mdns-sd", branch = "unsolicited"
 p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 plist = "1.7"
 qrcode = { version = "0.14", default-features = false }
-# Fork of Martichou/rquickshare at 378d8ae plus an optional per-transfer sender name
-# (SendInfo.sender_name), so nearby senders aren't shown as this Mac on the phone.
-rqs_lib = { git = "https://github.com/Master-Gamer-glitch/rquickshare", rev = "17d22d863e611ff152a4397e349dc334afc3c219", default-features = false }
+# Fork of Martichou/rquickshare at 378d8ae plus a per-transfer sender name (SendInfo.sender_name),
+# links/text sending, and extra receivers with their own name (RqsConfig) for bridged iPhones.
+rqs_lib = { git = "https://github.com/Master-Gamer-glitch/rquickshare", rev = "024aa5dafe4efd45b4b31d9b8d59d45322c75307", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2.2"
 sha2 = "0.10"

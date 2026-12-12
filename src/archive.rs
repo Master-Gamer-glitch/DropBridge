@@ -3,7 +3,9 @@
 //! Finder uploads `application/x-dvzip`: frames of `[u32 BE header][payload]`, where the
 //! header's top bit marks a stored (uncompressed) payload, otherwise zlib, and the low
 //! 31 bits are the payload length. The decoded bytes are a cpio archive in odc format
-//! (`070707` magic). Older senders upload that cpio directly as `application/x-cpio`.
+//! (`070707` magic). Older senders upload that cpio directly as `application/x-cpio`,
+//! OpenDrop-style ones gzipped.
+//! For sending, `odc_header`/`odc_trailer` write the same format (see `airdrop_send.rs`).
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -143,6 +145,41 @@ impl CpioExtractor {
     }
 }
 
+/// odc header for one entry; the entry's `size` bytes of data follow it, unpadded.
+pub fn odc_header(name: &str, mode: u32, ino: u32, mtime: u64, size: u64) -> Result<Vec<u8>> {
+    let namesize = name.len() + 1; // NUL included
+    // Fixed-width octal fields: 6 digits, 11 for mtime and size.
+    if namesize > 0o777777 || ino > 0o777777 || mode > 0o777777 || size > 0o77777777777 {
+        bail!("{name:?} does not fit in a cpio header");
+    }
+    let mut v = format!(
+        "070707{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:011o}{:06o}{:011o}",
+        0, ino, mode, 0, 0, 1, 0, mtime.min(0o77777777777), namesize, size
+    )
+    .into_bytes();
+    v.extend_from_slice(name.as_bytes());
+    v.push(0);
+    Ok(v)
+}
+
+pub fn odc_trailer() -> Vec<u8> {
+    odc_header("TRAILER!!!", 0, 0, 0, 0).expect("trailer fits")
+}
+
+/// Lets a decoder (e.g. gzip) write straight into the extractor.
+pub struct Feed(pub CpioExtractor);
+
+impl Write for Feed {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.feed(buf).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn octal(field: &[u8]) -> Result<u64> {
     let s = std::str::from_utf8(field)?;
     u64::from_str_radix(s, 8).with_context(|| format!("bad octal field {s:?}"))
@@ -218,6 +255,21 @@ mod tests {
         x.feed(&ar[..ar.len() - 2]).unwrap();
         assert!(x.finish().is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn writer_round_trips_through_extractor() {
+        let mut ar = odc_header("./a.txt", S_IFREG | 0o644, 1, 1_700_000_000, 5).unwrap();
+        ar.extend(b"hello");
+        ar.extend(odc_header("./é b.bin", S_IFREG | 0o644, 2, 0, 0).unwrap());
+        ar.extend(odc_trailer());
+        let root = tmp("writer");
+        let mut x = CpioExtractor::new(&root);
+        x.feed(&ar).unwrap();
+        assert_eq!(x.finish().unwrap(), vec![root.join("a.txt"), root.join("é b.bin")]);
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"hello");
+        assert!(odc_header("./big", S_IFREG, 1, 0, 1 << 33).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

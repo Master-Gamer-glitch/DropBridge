@@ -7,6 +7,7 @@
 Fork of [Aayushkalikote/DropBridge](https://github.com/Aayushkalikote/DropBridge). Adds:
 - Links and text both ways (an AirDropped link opens on the phone; links from Android are copied to the Mac's clipboard).
 - iPhones near the Mac can AirDrop to the Android phone, through the Mac. The phone's prompt shows who's really sending.
+- And back: those iPhones show up in Android's Quick Share. What you send there arrives on the iPhone over AirDrop.
 - "Accept & Show" on the Mac, and notifications that name the file.
 
 ## Run
@@ -28,6 +29,9 @@ On the phone: **same Wi-Fi** as the Mac, and Quick Share → *Who can share with
 | Mac → Android | Finder or Share → **AirDrop** → "🌉 phone name" → accept on the phone |
 | Android → Mac | Share → **Quick Share** → the Mac → **Accept** on the Mac (saved to `~/Downloads`) |
 | iPhone → Android | Near the Mac: **AirDrop** → "🌉 phone name" → accept on the phone |
+| Android → iPhone | Share → **Quick Share** → the iPhone → accept the AirDrop on the iPhone |
+
+For Android → iPhone, the iPhone must be near the Mac, unlocked, with AirDrop on **Everyone for 10 Minutes**. If it doesn't show up in Quick Share, open Finder → AirDrop on the Mac: iPhones only announce themselves while an Apple device is looking. It shows under its real name once it has AirDropped through the Mac, otherwise as "iPhone".
 
 ## Options
 
@@ -37,14 +41,14 @@ On the phone: **same Wi-Fi** as the Mac, and Quick Share → *Who can share with
 | `dropbridge qr [file...]` | QR code for a phone that doesn't show up; scanning it sends the files. |
 | `--auto-accept` | Accept incoming files without asking (anyone on the Wi-Fi can send). |
 | `--download-dir <path>` | Where incoming files go. |
-| `--no-nearby` | Only this Mac can send to the phones; nearby iPhones can't. |
+| `--no-nearby` | Don't bridge nearby iPhones and Macs, in either direction. |
 | `--test-peer` | Adds a "dropbridge test" AirDrop device, to test without a phone. |
 
 ## If something's off
 
 - **Phone missing:** unlock it; check same Wi-Fi (guest networks block it); allow `dropbridge` in Privacy & Security → Local Network; run `dropbridge doctor`.
 - **Shows as "Android phone 165":** the phone hides its name. Send one file from it to the Mac, and the name is remembered.
-- **Limits:** same Wi-Fi only; folders arrive as separate files; Android can't send to an iPhone; unofficial, so an OS update can break it.
+- **Limits:** same Wi-Fi only; folders arrive as separate files; unofficial, so an OS update can break it.
 
 Uninstall: delete the binary and `~/Library/Application Support/dropbridge` and `~/Library/Caches/dropbridge`.
 
@@ -65,6 +69,9 @@ Development: `cargo test`, and `RUST_LOG=dropbridge=debug cargo run --release --
 - Feature: iPhones, iPads and other Macs near this Mac can AirDrop to your Android phones through it. The phone's Quick Share prompt shows who is really sending ("Sam's iPhone wants to share") and accepts or declines, as for any share; `--no-nearby` turns this off.
 - Fix: When the phone can't be reached, the Mac shows the transfer failed at once, instead of waiting up to 10 minutes.
 - Security: Incoming files whose names could leave the download folder (such as "../file") are declined, also with `--auto-accept`.
+- Feature: iPhones near this Mac show up in Android's Quick Share. Files, links and text sent there go to the iPhone over AirDrop. For files the iPhone's AirDrop prompt decides before the phone sends anything. `--no-nearby` turns this off too.
+- Enhancement: DropBridge runs on two worker threads instead of one per CPU core. It uses about 3 MB of memory.
+- Enhancement: AirDrop uploads compressed with gzip are accepted.
 - Docs: The README is shorter and explains how to build and run this fork.
 
 </details>

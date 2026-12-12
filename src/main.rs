@@ -2,10 +2,12 @@
 //! appears in Android's Quick Share sheet.
 
 mod airdrop;
+mod airdrop_send;
 mod archive;
 mod bonjour;
 mod discovery;
 mod inbound;
+mod iphone;
 mod names;
 mod qr;
 mod tls;
@@ -42,8 +44,8 @@ USAGE: dropbridge [--auto-accept] [--download-dir <path>] [--no-nearby] [--test-
 
   --auto-accept          accept incoming Quick Share files without asking
   --download-dir <path>  where incoming files go (default: ~/Downloads)
-  --no-nearby            don't let iPhones and Macs near this Mac AirDrop to the phones
-                         through it (by default they can; the phone accepts or declines)
+  --no-nearby            don't bridge iPhones and Macs near this Mac, either way (by
+                         default they can; the receiving device accepts or declines)
   --test-peer            also show a \"dropbridge test\" device in AirDrop that saves
                          what you drop on it to the download folder (checks the AirDrop half)
 
@@ -109,7 +111,8 @@ impl Drop for Peer {
     }
 }
 
-#[tokio::main]
+// DropBridge mostly waits on the network; two workers are plenty and keep it small.
+#[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     let opts = parse_args()?;
     if std::env::var_os("RUST_LOG").is_none() {
@@ -135,6 +138,11 @@ async fn main() -> Result<()> {
         bail!("awdl0 is not available; AirDrop needs Wi-Fi turned on");
     }
 
+    // iPhones in reach also show up in Android's Quick Share (Android → iPhone via AirDrop).
+    let (stop_iphones, iphones_stop) = tokio::sync::oneshot::channel();
+    let iphones = opts.nearby.then(|| -> Result<_> {
+        Ok(tokio::spawn(iphone::run(airdrop_send::Sender::load(&support)?, spool.join("iphones"), iphones_stop)))
+    }).transpose()?;
     let setup = AirDrop { tls, spool, nearby: opts.nearby };
     let downloads = opts.download_dir.clone().unwrap_or_else(|| home.join("Downloads"));
     let _test = if opts.test_peer { Some(test_peer(downloads, &setup)?) } else { None };
@@ -171,6 +179,10 @@ async fn main() -> Result<()> {
     }
     log::info!("stopping");
     peers.clear(); // unregisters from AirDrop
+    let _ = stop_iphones.send(());
+    if let Some(task) = iphones {
+        let _ = tokio::time::timeout(Duration::from_secs(3), task).await; // unregisters them from Quick Share
+    }
     tokio::time::sleep(Duration::from_millis(300)).await; // let mDNS goodbyes go out
     rqs.stop().await;
     Ok(())
@@ -254,6 +266,7 @@ fn advertise_peer(
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (key, name, host).hash(&mut h);
     let tag = format!("{:012x}", h.finish() & 0xffff_ffff_ffff);
+    airdrop::set_tag(key, &tag);
     let listener = airdrop::bind()?;
     let port = listener.local_addr()?.port();
     // Short marker: Finder shows about two lines per name, so a long prefix cuts off the phone name.
