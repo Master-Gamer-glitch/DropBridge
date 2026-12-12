@@ -23,7 +23,7 @@ use crate::sharing;
 /// How long a wake-up scan runs; iPhones advertise for a while after it.
 const WAKE_FOR: Duration = Duration::from_secs(10);
 /// Background scans find iPhones that came into reach; transfers wake them on demand.
-const WAKE_EVERY: Duration = Duration::from_secs(300);
+const WAKE_EVERY: Duration = Duration::from_secs(120);
 /// How long to wait for a woken iPhone before giving up on a transfer.
 const WAKE_WAIT: Duration = Duration::from_secs(20);
 /// An iPhone that stopped advertising stays in Quick Share this long (it's usually still near).
@@ -61,6 +61,14 @@ pub async fn run(sender: Sender, spool: PathBuf, mut shutdown: oneshot::Receiver
     loop {
         let event = tokio::select! {
             _ = &mut shutdown => break,
+            _ = crate::airdrop::NEARBY_SEEN.notified() => {
+                // An iPhone just AirDropped here, so it's near: list it, once its upload is done.
+                tokio::spawn(async {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    sharing::wake(WAKE_FOR).await;
+                });
+                continue;
+            }
             _ = tick.tick() => {
                 tokio::spawn(sharing::wake(WAKE_FOR));
                 let gone: Vec<_> = bridges.iter().filter(|(_, b)| b.quiet_since.is_some_and(|t| t.elapsed() > FORGET)).map(|(ip, _)| *ip).collect();
@@ -113,11 +121,11 @@ pub async fn run(sender: Sender, spool: PathBuf, mut shutdown: oneshot::Receiver
 }
 
 /// Starts a Quick Share receiver for `target`. iPhones answer our /Discover but usually without
-/// a name, so use the name it gave when it AirDropped through this Mac, else "iPhone".
+/// a name, so use the name it gave when it AirDropped through this Mac, else "🐧 iPhone".
 async fn start(sender: &Sender, target: Target, spool: &Path) -> Result<Bridge> {
     let told = airdrop_send::discover(sender, &target).await?;
     let ip = *target.addr.ip();
-    let name = told.or_else(|| crate::airdrop::seen_name(ip.into())).unwrap_or_else(|| "iPhone".into());
+    let name = told.or_else(|| crate::airdrop::seen_name(ip.into())).unwrap_or_else(|| "🐧 iPhone".into());
     let name = crate::airdrop::sender_name(&name); // Android drops overlong names
     let dir = spool.join(&target.id);
     let mut rqs = RQS::new_with(RqsConfig {

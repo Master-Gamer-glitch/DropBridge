@@ -272,7 +272,7 @@ fn advertise_peer(
     let port = listener.local_addr()?.port();
     // Short marker: Finder shows about two lines per name, so a long prefix cuts off the phone name.
     let receiver = airdrop::Receiver {
-        name: format!("🌉 {name}"),
+        name: format!("🐧 {name}"),
         model: "Android".into(),
         spool: setup.spool.join(&tag),
         forward,

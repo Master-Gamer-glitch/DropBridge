@@ -34,12 +34,12 @@ On the phone: **same Wi-Fi** as the Mac, and Quick Share → *Who can share with
 
 | From → To | How |
 | --- | --- |
-| Mac → Android | Finder or Share → **AirDrop** → "🌉 phone name" → accept on the phone |
+| Mac → Android | Finder or Share → **AirDrop** → "🐧 phone name" → accept on the phone |
 | Android → Mac | Share → **Quick Share** → the Mac → **Accept** on the Mac (saved to `~/Downloads`) |
-| iPhone → Android | Near the Mac: **AirDrop** → "🌉 phone name" → accept on the phone |
+| iPhone → Android | Near the Mac: **AirDrop** → "🐧 phone name" → accept on the phone |
 | Android → iPhone | Share → **Quick Share** → the iPhone → accept the AirDrop on the iPhone |
 
-For Android → iPhone, the iPhone must be near the Mac, unlocked, with AirDrop on **Everyone for 10 Minutes**. DropBridge finds it within 5 minutes and keeps it listed, then wakes it for AirDrop when you send. It shows as "iPhone" until it tells the Mac its name (in Everyone mode, or after it AirDrops through the Mac).
+For Android → iPhone, the iPhone must be near the Mac and unlocked, and visible to the Mac in AirDrop: with AirDrop on **Everyone for 10 Minutes**, or on Contacts Only when it uses the same Apple Account as the Mac. If the Mac's AirDrop can see it, the Android phone can too. DropBridge finds it within 2 minutes (right away once it has AirDropped through the Mac) and keeps it listed, then wakes it for AirDrop when you send. It shows as "🐧 iPhone" until it tells the Mac its name (in Everyone mode, or after it AirDrops through the Mac).
 
 ## Options
 
@@ -56,13 +56,25 @@ For Android → iPhone, the iPhone must be near the Mac, unlocked, with AirDrop 
 
 - **Phone missing:** unlock it; check same Wi-Fi (guest networks block it); allow `dropbridge` in Privacy & Security → Local Network; run `dropbridge doctor`.
 - **Shows as "Android phone 165":** the phone hides its name. Send one file from it to the Mac, and the name is remembered.
-- **Limits:** same Wi-Fi only; folders arrive as separate files; unofficial, so an OS update can break it.
+- **Limits:** same Wi-Fi only; unofficial, so an OS update can break it.
 
 Uninstall: delete the binary and `~/Library/Application Support/dropbridge` and `~/Library/Caches/dropbridge`.
 
 Development: `cargo test`, and `RUST_LOG=dropbridge=debug cargo run --release -- --test-peer`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Changelog
+
+<details>
+<summary><b>v0.2.1</b></summary>
+
+### v0.2.1
+
+- Feature: Folders AirDropped to a phone arrive as one zip each (for example "Trip.zip"), with their structure kept, instead of as loose files. Loose files still arrive one by one.
+- Enhancement: Phones show up in AirDrop as "🐧 <phone name>", and an iPhone whose name the Mac doesn't know shows up in Quick Share as "🐧 iPhone".
+- Enhancement: iPhones show up in Android's Quick Share within 2 minutes, and right after they AirDrop through the Mac.
+- Docs: The README says that an iPhone on the Mac's Apple Account can receive from Android in Contacts Only mode too.
+
+</details>
 
 <details>
 <summary><b>v0.2.0</b></summary>

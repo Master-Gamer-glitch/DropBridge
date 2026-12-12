@@ -51,6 +51,9 @@ pub struct Receiver {
 /// shown under that name when it is bridged the other way (it won't tell strangers its name).
 static SEEN: Mutex<Option<HashMap<IpAddr, String>>> = Mutex::new(None);
 
+/// Fires when a nearby device AirDrops through this Mac: it's in reach, so look for it.
+pub(crate) static NEARBY_SEEN: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 pub(crate) fn seen_name(ip: IpAddr) -> Option<String> {
     SEEN.lock().unwrap().as_ref()?.get(&ip).cloned()
 }
@@ -87,6 +90,7 @@ impl Nearby {
             seen.clear();
         }
         seen.insert(ip, name);
+        NEARBY_SEEN.notify_one();
     }
 
     fn name(&self, ip: IpAddr) -> String {
@@ -274,15 +278,20 @@ async fn upload<R: AsyncBufRead + Unpin>(
 ) -> Result<()> {
     let ctype = req.header("Content-Type").unwrap_or_default().to_ascii_lowercase();
     let id = req.header("TransferID").unwrap_or("upload").replace(['/', '.'], "_");
-    let dir = rx.spool.join(id);
+    let dir = rx.spool.join(&id);
+    let zips = rx.spool.join(format!("{id}.zips"));
     let result = async {
         tokio::fs::create_dir_all(&dir).await?;
         let files = receive(&ctype, body, conn, &dir).await?;
         log::info!("received {} file(s) for {}, forwarding", files.len(), rx.name);
+        // Quick Share has no folders: each folder goes as one zip.
+        let (root, out) = (dir.clone(), zips.clone());
+        let files = tokio::task::spawn_blocking(move || archive::zip_folders(&root, files, &out)).await??;
         (rx.forward)(Payload::Files(files), from).await
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
+    let _ = tokio::fs::remove_dir_all(&zips).await;
     result
 }
 

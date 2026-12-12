@@ -198,9 +198,149 @@ fn safe_relative(name: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Phones have no folders, so each top-level folder in `files` (paths under `root`) becomes one
+/// `<folder>.zip` in `out`, keeping its structure; loose files stay as they are. Order follows
+/// `files`. Falls back to `files` unchanged if a zip would need Zip64 (4 GiB, 65535 entries).
+pub fn zip_folders(root: &Path, files: Vec<PathBuf>, out: &Path) -> Result<Vec<PathBuf>> {
+    let mut result: Vec<PathBuf> = Vec::new();
+    let mut folders: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    for f in &files {
+        let rel = f.strip_prefix(root).context("file outside the upload")?;
+        let mut parts = rel.components();
+        let top = parts.next().context("empty path")?.as_os_str().to_string_lossy().into_owned();
+        if parts.next().is_none() {
+            result.push(f.clone());
+            continue;
+        }
+        match folders.iter_mut().find(|(name, _)| *name == top) {
+            Some((_, members)) => members.push(f.clone()),
+            None => {
+                result.push(out.join(format!("{top}.zip")));
+                folders.push((top, vec![f.clone()]));
+            }
+        }
+    }
+    if folders.is_empty() {
+        return Ok(files);
+    }
+    fs::create_dir_all(out)?;
+    for (top, members) in &folders {
+        if !write_zip(&out.join(format!("{top}.zip")), root, members)? {
+            log::info!("folder {top} is too big to zip; sending its files one by one");
+            return Ok(files);
+        }
+    }
+    Ok(result)
+}
+
+/// A stored (uncompressed) zip of `files`, named by their path under `root`. False if it would
+/// need Zip64. Two passes per file: CRC first, so the header can precede the data.
+fn write_zip(path: &Path, root: &Path, files: &[PathBuf]) -> Result<bool> {
+    const LIMIT: u64 = u32::MAX as u64;
+    if files.len() >= 0xffff {
+        return Ok(false);
+    }
+    let mut out = std::io::BufWriter::new(File::create(path)?);
+    let mut central = Vec::new();
+    let mut offset = 0u64;
+    let mut buf = vec![0u8; 128 * 1024];
+    for f in files {
+        let name = f.strip_prefix(root)?.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let (mut crc, mut size) = (flate2::Crc::new(), 0u64);
+        let mut file = File::open(f)?;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            crc.update(&buf[..n]);
+            size += n as u64;
+        }
+        if size >= LIMIT || offset >= LIMIT {
+            return Ok(false);
+        }
+        // version 20, UTF-8 names (bit 11), stored, 1980-01-01 00:00 (DOS time/date).
+        let common = |sig: u32| {
+            let mut h = sig.to_le_bytes().to_vec();
+            if sig == 0x0201_4b50 {
+                h.extend(20u16.to_le_bytes()); // made by
+            }
+            for v in [20u16, 0x0800, 0, 0, 0x0021] {
+                h.extend(v.to_le_bytes());
+            }
+            for v in [crc.sum(), size as u32, size as u32] {
+                h.extend(v.to_le_bytes());
+            }
+            h.extend((name.len() as u16).to_le_bytes());
+            h.extend(0u16.to_le_bytes()); // extra
+            h
+        };
+        let mut c = common(0x0201_4b50);
+        c.extend([0u8; 10]); // comment length, disk, internal and external attributes
+        c.extend((offset as u32).to_le_bytes());
+        c.extend(name.as_bytes());
+        central.extend(c);
+        let mut local = common(0x0403_4b50);
+        local.extend(name.as_bytes());
+        out.write_all(&local)?;
+        let copied = std::io::copy(&mut File::open(f)?.take(size), &mut out)?;
+        if copied != size {
+            bail!("{} changed while zipping", f.display());
+        }
+        offset += local.len() as u64 + size;
+    }
+    if offset >= LIMIT {
+        return Ok(false);
+    }
+    out.write_all(&central)?;
+    let mut end = 0x0605_4b50u32.to_le_bytes().to_vec();
+    for v in [0u16, 0, files.len() as u16, files.len() as u16] {
+        end.extend(v.to_le_bytes());
+    }
+    end.extend((central.len() as u32).to_le_bytes());
+    end.extend((offset as u32).to_le_bytes());
+    end.extend(0u16.to_le_bytes());
+    out.write_all(&end)?;
+    out.flush()?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_become_zips() {
+        let root = std::env::temp_dir().join(format!("dropbridge-zip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (up, out) = (root.join("up"), root.join("zips"));
+        let write = |rel: &str, data: &[u8]| {
+            let p = up.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, data).unwrap();
+            p
+        };
+        let files = vec![
+            write("Trip/day 1/a.jpg", b"aaa"),
+            write("loose.txt", b"hello"),
+            write("Trip/b.txt", b"bb"),
+            write("Notes/ñ.md", b""),
+        ];
+        let sent = zip_folders(&up, files, &out).unwrap();
+        assert_eq!(sent, vec![out.join("Trip.zip"), up.join("loose.txt"), out.join("Notes.zip")]);
+        let list = std::process::Command::new("/usr/bin/unzip").arg("-Z1").arg(out.join("Trip.zip")).output().unwrap();
+        assert_eq!(String::from_utf8(list.stdout).unwrap(), "Trip/day 1/a.jpg\nTrip/b.txt\n");
+        for zip in ["Trip.zip", "Notes.zip"] {
+            let test = std::process::Command::new("/usr/bin/unzip").arg("-tq").arg(out.join(zip)).output().unwrap();
+            assert!(test.status.success(), "{zip}: {}", String::from_utf8_lossy(&test.stdout));
+        }
+        let a = std::process::Command::new("/usr/bin/unzip").arg("-p").arg(out.join("Trip.zip")).arg("Trip/day 1/a.jpg").output().unwrap();
+        assert_eq!(a.stdout, b"aaa");
+
+        let loose = vec![write("x.txt", b"x")];
+        assert_eq!(zip_folders(&up, loose.clone(), &root.join("none")).unwrap(), loose, "nothing to zip");
+        let _ = fs::remove_dir_all(&root);
+    }
 
     fn entry(name: &str, mode: u32, data: &[u8]) -> Vec<u8> {
         let name = format!("{name}\0");
