@@ -1,151 +1,54 @@
-<p align="center"><img src="assets/icon.png" width="128" alt="DropBridge logo: a white bridge with a drop under it on a blue tile"></p>
+<p align="center"><img src="assets/icon.png" width="96" alt="DropBridge logo"></p>
 
-# DropBridge
+# DropBridge (fork)
 
-**AirDrop ↔ Quick Share for Mac and Android.** Your phone shows up in Finder's AirDrop, and your Mac shows up in Android's Quick Share. There's no app on the phone and nothing to pair.
+**AirDrop ↔ Quick Share for Mac and Android**, over your Wi-Fi. No app on the phone, no pairing, no cloud.
 
-[![Release](https://img.shields.io/github/v/release/Aayushkalikote/DropBridge?include_prereleases)](https://github.com/Aayushkalikote/DropBridge/releases)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
-![macOS](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)
+Fork of [Aayushkalikote/DropBridge](https://github.com/Aayushkalikote/DropBridge). Adds:
+- Links and text both ways (an AirDropped link opens on the phone; links from Android are copied to the Mac's clipboard).
+- iPhones near the Mac can AirDrop to the Android phone, through the Mac. The phone's prompt shows who's really sending.
+- "Accept & Show" on the Mac, and notifications that name the file.
 
-https://github.com/user-attachments/assets/9e5c04db-2abf-4916-bfa1-65eecae10b17
+## Run
 
-## Why DropBridge?
-
-Files go straight from the Mac to the phone over your Wi-Fi. Nothing uploads to a cloud and there's no size cap, so large videos move at your Wi-Fi's speed. You use the AirDrop and Quick Share screens you already know.
-
-| | DropBridge | Google's AirDrop support | NearDrop | LocalSend | KDE Connect | Send Anywhere |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| Nothing to install on the phone | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Phone shows up in Finder's AirDrop | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Mac shows up in Android's Quick Share | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| Works with any Android phone | ✅ | 🟡 | ✅ | ✅ | ✅ | ✅ |
-| Files stay on your network | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 |
-| Free | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 |
-| Open source | ✅ | ❌ | ✅ | ✅ | ✅ | ❌ |
-
-🟡 Google's AirDrop support works only on some Pixel and Galaxy models. Send Anywhere relays files through its servers when a direct connection fails, and its free tier has ads and limits. NearDrop sends from the Finder **Share** menu, not the AirDrop window. Comparison as of October 2026.
-
-## Install
+Homebrew installs the original DropBridge, without these changes. Build this fork instead:
 
 ```sh
-brew install aayushkalikote/tap/dropbridge
-brew services start dropbridge
+brew install protobuf            # needed to build
+cargo build --release
+./target/release/dropbridge      # keep it running; allow "Local Network" when macOS asks
 ```
 
-If macOS asks about **local network** access, click **Allow**.
-
-> [!IMPORTANT]
-> Install DropBridge with Homebrew only. The files on the [Releases](https://github.com/Aayushkalikote/DropBridge/releases) page are for Homebrew to download. macOS blocks the `dropbridge` binary if you download it in a browser, because Apple has not signed it yet. If you already downloaded it, unblock it with `xattr -d com.apple.quarantine dropbridge`.
-
-## Set up the phone (once)
-
-1. Use the **same Wi-Fi** as the Mac.
-2. In **Quick Share**, set *Who can share with you* to **Everyone**.
+On the phone: **same Wi-Fi** as the Mac, and Quick Share → *Who can share with you* → **Everyone**. Keep it unlocked.
 
 ## Use
 
 | From → To | How |
 | --- | --- |
-| **Mac → Android** | Finder → **AirDrop** → drop files on the phone → accept on the phone |
-| **Android → Mac** | Share → **Quick Share** → pick the Mac → **Accept** on the Mac (files go to `~/Downloads`) |
-| **iPhone or another Mac → Android** | Near the Mac: **AirDrop** → pick "🌉 <phone name>" → accept on the phone |
+| Mac → Android | Finder or Share → **AirDrop** → "🌉 phone name" → accept on the phone |
+| Android → Mac | Share → **Quick Share** → the Mac → **Accept** on the Mac (saved to `~/Downloads`) |
+| iPhone → Android | Near the Mac: **AirDrop** → "🌉 phone name" → accept on the phone |
 
-Keep the phone **unlocked**: Android hides Quick Share while the screen is off.
+## Options
 
-## Update
-
-DropBridge shows a macOS notification when a new release is out. To update:
-
-```sh
-brew update
-brew upgrade dropbridge
-brew services restart dropbridge
-```
-
-`brew upgrade` lists what changed in the new version.
-
-## Uninstall
-
-```sh
-brew services stop dropbridge
-brew uninstall dropbridge
-rm -rf ~/Library/Application\ Support/dropbridge ~/Library/Caches/dropbridge  # optional: certificate and remembered phone names
-```
-
----
-
-<details>
-<summary><b>🩺 Phone not showing up?</b></summary>
-
-Run:
-
-```sh
-dropbridge doctor
-```
-
-It checks Wi-Fi, AirDrop and the background service, and lists the phones it can see. Common fixes:
-
-- **The phone is asleep.** Unlock it, and it reappears within seconds.
-- **Different networks.** Guest Wi-Fi and networks with "client isolation" block it.
-- **Local network blocked.** Allow `dropbridge` in System Settings → Privacy & Security → Local Network.
-- **Shows as "Android phone 165" (or another number).** Some phones hide their name, so DropBridge adds the last number of the phone's IP instead. Send one file from the phone to the Mac, or scan the QR code below, and DropBridge remembers the name.
-- **Still missing.** Run `dropbridge qr <file>...` and scan the code with the phone's camera app. The files go to the phone as soon as it has scanned the code. Plain `dropbridge qr` only makes the phone show up in AirDrop, with its real name, for a couple of minutes; the phone shows "Connecting" until you drop a file on it.
-
-</details>
-
-<details>
-<summary><b>⚙️ Options</b></summary>
-
-```
-dropbridge [--auto-accept] [--download-dir <path>] [--no-nearby] [--test-peer]
-dropbridge doctor
-dropbridge qr [<file>...]
-```
-
-| Option | Effect |
+| Command / flag | Does |
 | --- | --- |
-| `--auto-accept` | Accept incoming files without asking. Anyone on your Wi-Fi could then send you files. |
-| `--download-dir <path>` | Where incoming files go (default `~/Downloads`). |
-| `--no-nearby` | Only this Mac can send to the phones. iPhones and other Macs near it no longer see them in AirDrop. |
-| `--test-peer` | Adds a "dropbridge test" device to AirDrop. It checks the Mac side without a phone. |
-| `qr [<file>...]` | Prints a QR code. The files go to the phone that scans it. Without files, the phone shows up in AirDrop. |
+| `dropbridge doctor` | Checks Wi-Fi, AirDrop and the service; lists phones in reach. |
+| `dropbridge qr [file...]` | QR code for a phone that doesn't show up; scanning it sends the files. |
+| `--auto-accept` | Accept incoming files without asking (anyone on the Wi-Fi can send). |
+| `--download-dir <path>` | Where incoming files go. |
+| `--no-nearby` | Only this Mac can send to the phones; nearby iPhones can't. |
+| `--test-peer` | Adds a "dropbridge test" AirDrop device, to test without a phone. |
 
-To use an option, run `brew services stop dropbridge` and start `dropbridge` with the option yourself.
+## If something's off
 
-</details>
+- **Phone missing:** unlock it; check same Wi-Fi (guest networks block it); allow `dropbridge` in Privacy & Security → Local Network; run `dropbridge doctor`.
+- **Shows as "Android phone 165":** the phone hides its name. Send one file from it to the Mac, and the name is remembered.
+- **Limits:** same Wi-Fi only; folders arrive as separate files; Android can't send to an iPhone; unofficial, so an OS update can break it.
 
-<details>
-<summary><b>⚠️ Limits</b></summary>
+Uninstall: delete the binary and `~/Library/Application Support/dropbridge` and `~/Library/Caches/dropbridge`.
 
-- **Same Wi-Fi only.** macOS doesn't let apps use Quick Share's Bluetooth or Wi-Fi Direct modes.
-- **iPhones send through the Mac.** iOS doesn't let apps add devices to an iPhone's AirDrop list, so an iPhone sees the phone only when it is near a Mac running DropBridge, and Android can't send to an iPhone.
-- **Folders arrive as separate files.** Quick Share has no folders.
-- **Unofficial.** Neither Apple nor Google supports it, so an OS update can break it.
-
-</details>
-
-<details>
-<summary><b>🔧 How it works</b></summary>
-
-For each Quick Share device on your network, DropBridge advertises a matching AirDrop receiver on the Mac's AWDL interface. macOS lists it in Finder like any nearby device. When you drop a file, Finder uploads it to DropBridge over HTTPS. DropBridge unpacks the upload and sends it to the phone over Quick Share. It answers Finder only after the phone has accepted or declined. iPhones and Macs near this Mac see the same AirDrop receivers; what they send goes to the phone the same way, and the phone's Quick Share prompt accepts or declines it. The prompt names the real sender, for example "Sam's iPhone wants to share". One nearby transfer runs per phone at a time. The Quick Share side uses [rqs_lib](https://github.com/Martichou/rquickshare).
-
-</details>
-
-<details>
-<summary><b>🛠️ Development</b></summary>
-
-Want to contribute? Read [CONTRIBUTING.md](CONTRIBUTING.md).
-
-```sh
-cargo test
-cargo run --release -- --test-peer        # Mac side without a phone
-RUST_LOG=dropbridge=debug cargo run --release
-```
-
-**Releasing:** add a changelog section below, set `version` in `Cargo.toml`, then push a tag such as `v0.2.0` or `v0.2.0-alpha.1`. Tags with a `-` suffix become pre-releases. Start every changelog entry with `Breaking:`, `Feature:`, `Enhancement:`, `Fix:`, `Security:` or `Docs:`. The release notes list entries in that order, and an untyped entry stops the release.
-
-</details>
+Development: `cargo test`, and `RUST_LOG=dropbridge=debug cargo run --release -- --test-peer`. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Changelog
 
@@ -162,6 +65,7 @@ RUST_LOG=dropbridge=debug cargo run --release
 - Feature: iPhones, iPads and other Macs near this Mac can AirDrop to your Android phones through it. The phone's Quick Share prompt shows who is really sending ("Sam's iPhone wants to share") and accepts or declines, as for any share; `--no-nearby` turns this off.
 - Fix: When the phone can't be reached, the Mac shows the transfer failed at once, instead of waiting up to 10 minutes.
 - Security: Incoming files whose names could leave the download folder (such as "../file") are declined, also with `--auto-accept`.
+- Docs: The README is shorter and explains how to build and run this fork.
 
 </details>
 
