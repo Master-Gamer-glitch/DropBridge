@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-const LATEST: &str = "https://github.com/Aayushkalikote/dropbridge/releases/latest";
+const LATEST: &str = "https://github.com/Master-Gamer-glitch/DropBridge/releases/latest";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// Newest release version if it is newer than this build. GitHub redirects the "latest" page
@@ -34,7 +34,7 @@ pub async fn watch(seen: PathBuf) {
             continue;
         }
         log::info!("DropBridge {v} is available (running {CURRENT})");
-        crate::notify("DropBridge", &format!("Version {v} is available. Update: brew upgrade dropbridge")).await;
+        crate::notify("DropBridge", &format!("Version {v} is available on github.com/Master-Gamer-glitch/DropBridge/releases")).await;
         let _ = std::fs::write(&seen, &v);
     }
 }

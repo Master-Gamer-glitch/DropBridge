@@ -12,7 +12,15 @@ Fork of [Aayushkalikote/DropBridge](https://github.com/Aayushkalikote/DropBridge
 
 ## Run
 
-Homebrew installs the original DropBridge, without these changes. Build this fork instead:
+Homebrew installs the original DropBridge, without these changes. Download this fork from [Releases](https://github.com/Master-Gamer-glitch/DropBridge/releases) instead, and unpack it:
+
+```sh
+tar -xzf dropbridge-v*-macos-universal.tar.gz
+xattr -d com.apple.quarantine dropbridge   # unsigned: macOS blocks downloaded binaries otherwise
+./dropbridge                     # keep it running; allow "Local Network" when macOS asks
+```
+
+Or build it:
 
 ```sh
 brew install protobuf            # needed to build
@@ -72,7 +80,8 @@ Development: `cargo test`, and `RUST_LOG=dropbridge=debug cargo run --release --
 - Feature: iPhones near this Mac show up in Android's Quick Share. Files, links and text sent there go to the iPhone over AirDrop. For files the iPhone's AirDrop prompt decides before the phone sends anything. DropBridge finds iPhones and wakes them for AirDrop itself, with no Finder window; an iPhone stays listed for an hour after it was last seen. `--no-nearby` turns this off too.
 - Enhancement: DropBridge runs on two worker threads instead of one per CPU core. It uses about 3 MB of memory.
 - Enhancement: AirDrop uploads compressed with gzip are accepted.
-- Docs: The README is shorter and explains how to build and run this fork.
+- Enhancement: Update notifications follow this fork's releases.
+- Docs: The README is shorter and explains how to download, build and run this fork.
 
 </details>
 

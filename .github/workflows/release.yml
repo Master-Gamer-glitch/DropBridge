@@ -97,7 +97,8 @@ jobs:
           fi
 
       - name: Update the Homebrew formula
-        if: ${{ !contains(env.TAG, '-') }} # pre-releases stay out of brew upgrade
+        # Pre-releases stay out of brew upgrade; forks don't own the tap.
+        if: ${{ !contains(env.TAG, '-') && github.repository == 'Aayushkalikote/DropBridge' }}
         env:
           # Fine-grained token: Contents read/write on Aayushkalikote/homebrew-tap only.
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
